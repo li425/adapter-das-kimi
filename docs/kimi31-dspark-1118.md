@@ -13,3 +13,7 @@
 2026-11-19 DP4 无 decode graph 验证时，空闲 DP rank 的 eager target-verify 会向 DSA metadata planner 传入 `(0, 1)` context lengths。LightOp `get_paged_mqa_logits_metadata` 对 aligned batch 0 抛错，导致 rank3 首个请求退出。adapter 现仅对零行返回同设备 `(1, 2)` int32 零占位；非空仍调用 LightOp planner。上游 DSA indexer 对 idle/空序列已提前返回，不消费该占位。目标容器以 Python 3.12、`-S` 和指向本仓的 `PYTHONPATH` 执行 `tests/kernels/test_paged_mqa_metadata.py`，5 项通过；完整服务恢复与性能仍以重新启动后的实测为准。
 
 2026-11-19 合并验证：spawn helper优先使用公开导出，兼容device/common旧路径，登记实际module；保留partial与function形式feature gates。远程隐藏GPU的CPU定向回归41 passed、2项GPU用例skipped，包含新增三路径安装测试。本轮未启动GPU服务或探针。
+
+## gfx938 V32 原生 H12
+
+`hcu_adapter.kernels.mla_v32_dtk.supports_h12` 提供原生 sparse decode 的形状与设备检查，适用于 gfx938 64 CU、H12、DCP1 与 FP8 KV。插件在启用 Kimi target verify 优化时使用该能力，并独立管理对应 FlashMLA 调度元数据。AG32 的原生实现及 ABI 位于 `csrc/kimi_ag32`。
