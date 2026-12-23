@@ -28,6 +28,25 @@ def native_dense_modules(checkpoint):
     return tuple(include.get("modules", ()))
 
 
+_EXACT_MODULES_CACHE = {}
+
+
+def _exact_modules(checkpoint):
+    patterns = native_dense_modules(checkpoint)
+    cached = _EXACT_MODULES_CACHE.get(checkpoint)
+    if cached is not None and cached[0] is patterns:
+        return cached[1]
+    exact = (
+        None
+        if any(ch in pattern for pattern in patterns for ch in "*?[")
+        else frozenset(patterns)
+    )
+    if len(_EXACT_MODULES_CACHE) >= 4:
+        _EXACT_MODULES_CACHE.clear()
+    _EXACT_MODULES_CACHE[checkpoint] = (patterns, exact)
+    return exact
+
+
 def native_dense_module(prefix):
     if not native_dense_enabled():
         return False
@@ -55,6 +74,9 @@ def native_dense_module(prefix):
         "qkv_proj": ("q_proj", "k_proj", "v_proj"),
         "fused_qkv_a_proj_with_mqa": ("q_a_proj", "kv_a_proj_with_mqa"),
     }.get(leaf, (leaf,))
+    exact = _exact_modules(checkpoint)
+    if exact is not None:
+        return all(parent + "." + part in exact for part in components)
     patterns = native_dense_modules(checkpoint)
     return all(any(fnmatch.fnmatchcase(parent + "." + part, pattern)
                    for pattern in patterns) for part in components)

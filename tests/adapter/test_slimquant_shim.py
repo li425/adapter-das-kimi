@@ -173,6 +173,71 @@ def test_gate_cache_is_per_path(tmp_path):
     _assert_passthrough(_open(ct))
 
 
+def test_static_ep16_local_keys_filter_and_fallbacks(tmp_path):
+    import os
+    import sys
+    import types
+    from unittest.mock import patch
+
+    root = tmp_path / "kimi31"
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "config.json").write_text(
+        json.dumps({"quantization_config": {"quant_method": "slimquant_w4a8"}}),
+        encoding="utf-8",
+    )
+    k_rank0_w = "language_model.model.layers.1.block_sparse_moe.experts.0.w1.weight"
+    k_rank0_s = k_rank0_w + "_scale"
+    k_rank1_w = "language_model.model.layers.1.block_sparse_moe.experts.56.w1.weight"
+    k_rank1_s = k_rank1_w + "_scale"
+    shard_path = root / "model-00001.safetensors"
+    save_file(
+        {
+            Q_KEY: _W.clone(),
+            S_KEY: _S.clone(),
+            k_rank0_w: _EXP_W.clone(),
+            k_rank0_s: _EXP_S.clone(),
+            k_rank1_w: _EXP_W.clone(),
+            k_rank1_s: _EXP_S.clone(),
+        },
+        str(shard_path),
+    )
+
+    rc_mod = types.ModuleType("sglang.srt.runtime_context")
+    parallel = types.SimpleNamespace(moe_ep_size=16, moe_tp_size=1, moe_ep_rank=1)
+    moe = types.SimpleNamespace(
+        enable_eplb=False,
+        ep_num_redundant_experts=0,
+        init_expert_location="trivial",
+        ep_join_mode=None,
+        enable_paged_experts=False,
+    )
+    rc_mod.get_parallel = lambda: parallel
+    rc_mod.get_exec = lambda: types.SimpleNamespace(moe=moe)
+
+    fake_modules = {
+        "sglang": types.ModuleType("sglang"),
+        "sglang.srt": types.ModuleType("sglang.srt"),
+        "sglang.srt.runtime_context": rc_mod,
+    }
+    # Trailing slash in root must still match via abspath normalization
+    with patch.dict(os.environ, {"HCU_KIMI31_STATIC_EP16_ROOT": str(root) + os.sep}):
+        with patch.dict(sys.modules, fake_modules):
+            keys = set(_open(shard_path).keys())
+            assert k_rank1_w in keys and k_rank1_s in keys
+            assert k_rank0_w not in keys and k_rank0_s not in keys
+            assert Q_KEY in keys and S_KEY not in keys
+
+            # Non-EP16 falls back to full keys
+            parallel.moe_ep_size = 8
+            keys_all = set(_open(shard_path).keys())
+            assert k_rank0_w in keys_all and k_rank1_w in keys_all
+
+        # Missing runtime_context falls back cleanly without crashing
+        with patch.dict(sys.modules, {"sglang.srt.runtime_context": None}):
+            keys_fallback = set(_open(shard_path).keys())
+            assert k_rank0_w in keys_fallback and k_rank1_w in keys_fallback
+
+
 if __name__ == "__main__":
     import sys
     import tempfile
