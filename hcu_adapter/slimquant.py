@@ -56,6 +56,10 @@ _ROUTED_EXPERT_RE = re.compile(
     r"|block_sparse_moe\.experts\.\d+\.w[123])\.weight$"
 )
 
+_STATIC_EP16_EXPERT_RE = re.compile(
+    r"^language_model\.model\.layers\.\d+\.block_sparse_moe\.experts\.(\d+)\.w[123]\.weight(?:_scale)?$"
+)
+
 
 class _SlimquantShard:
     """Proxies one safetensors file handle, transforming slimquant tensors.
@@ -73,7 +77,7 @@ class _SlimquantShard:
         self._f = f
         self._active = _SlimquantShard._checkpoint_is_slimquant(path)
         if self._active:
-            self._keys = [k for k in f.keys() if self._keep(k)]
+            self._keys = [k for k in self._local_keys(path, f.keys()) if self._keep(k)]
         else:
             self._keys = list(f.keys())
 
@@ -112,6 +116,34 @@ class _SlimquantShard:
         except Exception:
             result = False
         cls._format_cache[path] = result
+        return result
+
+    @staticmethod
+    def _local_keys(path, keys):
+        # Opt-in for the validated, static 896-expert checkpoint only.
+        root = os.environ.get("HCU_KIMI31_STATIC_EP16_ROOT")
+        if not root or not path or os.path.dirname(os.path.abspath(path)) != os.path.abspath(root):
+            return keys
+        try:
+            from sglang.srt.runtime_context import get_exec, get_parallel
+
+            p = get_parallel()
+            moe = get_exec().moe
+        except Exception:
+            logger.debug("[hcu-slimquant] runtime_context unavailable; skipping static EP16 key filter")
+            return keys
+        if (p.moe_ep_size != 16 or p.moe_tp_size != 1 or moe.enable_eplb
+                or moe.ep_num_redundant_experts or moe.init_expert_location != "trivial"
+                or moe.ep_join_mode is not None or moe.enable_paged_experts):
+            return keys
+        rank = p.moe_ep_rank
+        if not isinstance(rank, int) or not (0 <= rank < 16):
+            return keys
+        result = []
+        for name in keys:
+            match = _STATIC_EP16_EXPERT_RE.fullmatch(name)
+            if match is None or int(match[1]) >= 896 or int(match[1]) // 56 == rank:
+                result.append(name)
         return result
 
     @staticmethod
@@ -175,14 +207,7 @@ class _SlimquantShard:
 def _wrap_safe_open(real_open):
     def safe_open(*args, **kwargs):
         path = args[0] if args else kwargs.get("filename")
-        shard = _SlimquantShard.__new__(_SlimquantShard)
-        shard._f = real_open(*args, **kwargs)
-        shard._active = _SlimquantShard._checkpoint_is_slimquant(path or "")
-        if shard._active:
-            shard._keys = [k for k in shard._f.keys() if _SlimquantShard._keep(k)]
-        else:
-            shard._keys = list(shard._f.keys())
-        return shard
+        return _SlimquantShard(real_open(*args, **kwargs), path or "")
 
     return safe_open
 

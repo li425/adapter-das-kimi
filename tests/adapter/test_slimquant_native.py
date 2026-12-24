@@ -109,5 +109,20 @@ class NativeDenseTests(unittest.TestCase):
             N.native_dense_module('model.layers.1.self_attn.qkv_proj')
 
 
+    def test_exact_modules_cache_tracks_native_dense_modules_clear_and_wildcards(self):
+        self.assertTrue(N.native_dense_module('model.layers.2.self_attn.qkv_proj'))
+        path = Path(self.directory.name, 'config.json')
+        config = json.loads(path.read_text())
+        config['compression_config']['mixed_precision']['w8a8_include']['modules'] = [
+            'language_model.model.layers.*.self_attn.q_proj',
+        ]
+        path.write_text(json.dumps(config))
+        N.native_dense_modules.cache_clear()
+        N.native_dense_config.cache_clear()
+        self.assertIsNone(N._exact_modules(self.directory.name))
+        self.assertTrue(N.native_dense_module('model.layers.9.self_attn.q_proj'))
+        self.assertFalse(N.native_dense_module('model.layers.2.self_attn.qkv_proj'))
+
+
 if __name__ == '__main__':
     unittest.main()
